@@ -1,0 +1,1270 @@
+-- Extracted Ragebot + Knife integration sections from raw (5).txt
+-- Source line ranges: 3328-4113 and 9791-9914
+-- Note: this is source extraction, not a standalone script; original dependencies/state/UI objects remain external.
+
+
+-- ===== ORIGINAL SOURCE LINES 3328-4113 =====
+--[[
+    PluggWalk
+]]
+
+local flip_pluggwalk = Instance.new("BindableEvent")
+local flip_conn
+local hb_conn
+
+local function EnablePluggWalk()
+    local high_y = 2147483647
+    local debounce = false
+    local plugg_id = 0
+
+    ServerCFDesync()
+
+    flip_conn = flip_pluggwalk.Event:Connect(LPH_JIT_MAX(function()
+        local nearby = false
+        for _, plr in ipairs(services.Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                local c = plr.Character
+                local root = c and c.PrimaryPart
+
+                if root and LocalChar.PrimaryPart and (root.Position - LocalChar.PrimaryPart.Position).Magnitude <= 2 then
+                    nearby = true
+                    break
+                end
+            end
+        end
+
+        if nearby then
+            high_y = -2147483647
+            return
+        end
+
+        if debounce then
+            return
+        end
+
+        debounce = true
+
+        if math.random() > 0.35 then
+            debounce = false
+            return
+        end
+
+        local root = LocalChar.PrimaryPart
+        high_y = math.random(math.floor(root.Position.Y), math.floor(root.Position.Y + 50))
+
+        plugg_id += 1
+        local id = plugg_id
+
+        task.delay(0.035, function()
+            if id ~= plugg_id then
+                return
+            end
+
+            high_y = 2147483647
+            debounce = false
+        end)
+    end))
+
+    hb_conn = services.RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function()
+        if not states.rage_state.pluggwalk.enabled or states.rage_state.rage_bot.void_spam then
+            return
+        end
+
+        local root = LocalChar and LocalChar.PrimaryPart
+        if not root or not root.Parent then
+            return
+        end
+
+        local cf = root.CFrame
+        if not cf then
+            return
+        end
+
+        local pos = cf.Position
+        states.server_cf = CFrame.new(pos.X, high_y, pos.Z) * (cf - pos)
+    end))
+end
+
+local function DisablePluggWalk()
+    if hb_conn then
+        hb_conn:Disconnect()
+        hb_conn = nil
+    end
+    if flip_conn then
+        flip_conn:Disconnect()
+        flip_conn = nil
+    end
+
+    ServerCFSync()
+end
+
+local function SetPluggWalkEnabled(state)
+    if state == states.rage_state.pluggwalk.enabled then
+        return
+    end
+
+    if state and states.rage_state.rage_bot.void_spam then
+        return
+    end
+
+    if state then
+        EnablePluggWalk()
+        task.wait()
+        states.rage_state.pluggwalk.enabled = true
+    else
+        states.rage_state.pluggwalk.enabled = false
+        task.wait()
+        DisablePluggWalk()
+    end
+
+    ui_objects.PluggWalkEnabled:Set(state)
+    ui_objects.PluggWalkKeybind:SetPressed(state)
+end
+
+--[[
+    StartShooting
+]]
+
+pcall(function()
+    local manip_cf
+    local manip_conn
+    local manipulation = false
+    local manip_visualizer = nil
+    local manip_visualizer_conns = {}
+    local last_manip_update = 0
+    local manip_update_interval = 0.02
+
+    local function DestroyManipVisualizer()
+        if manip_visualizer then
+            manip_visualizer:Destroy()
+            manip_visualizer = nil
+        end
+        for _, conn in ipairs(manip_visualizer_conns) do
+            conn:Disconnect()
+        end
+        table.clear(manip_visualizer_conns)
+    end
+
+    local function CreateManipVisualizer()
+        if manip_visualizer then
+            return
+        end
+
+        local root = LocalChar and LocalChar.PrimaryPart
+        if not root then
+            return
+        end
+
+        manip_visualizer = Instance.new("Part")
+        manip_visualizer.Name = ""
+        manip_visualizer.Material = Enum.Material.Neon
+        manip_visualizer.Size = root.Size
+        manip_visualizer.Color = states.visuals_state.colors.trail_color
+        manip_visualizer.CanCollide = false
+        manip_visualizer.CanQuery = false
+        manip_visualizer.CanTouch = false
+        manip_visualizer.CFrame = manip_cf or root.CFrame
+        manip_visualizer.Parent = EspInterface.GlobalChamRenderer.Viewport
+
+        table.insert(manip_visualizer_conns, root.Destroying:Connect(function()
+            if manip_visualizer then
+                manip_visualizer:Destroy()
+                manip_visualizer = nil
+            end
+        end))
+
+        table.insert(manip_visualizer_conns, root.AncestryChanged:Connect(function(_, parent)
+            if not parent and manip_visualizer then
+                manip_visualizer:Destroy()
+                manip_visualizer = nil
+            end
+        end))
+    end
+
+    local function EnsureManipVisualizer()
+        if not states.legit_state.silent_aim.visualize then
+            DestroyManipVisualizer()
+            return
+        end
+
+        if not manip_visualizer then
+            CreateManipVisualizer()
+        elseif manip_cf then
+            manip_visualizer.CFrame = manip_cf
+        end
+    end
+
+    local ApplyManipulation = LPH_NO_VIRTUALIZE(function()
+        if not manipulation or not manip_cf then
+            return
+        end
+
+        local root = LocalChar and LocalChar.PrimaryPart
+        if root and root.Parent then
+            root.CFrame = manip_cf
+        end
+
+        states.server_cf = manip_cf
+    end)
+
+    local StartManipulation = Instance.new("BindableEvent")
+    StartManipulation.Parent = nil
+
+    StartManipulation.Event:Connect(function(cf)
+        ServerCFDesync()
+
+        manip_cf = cf
+        manipulation = true
+        last_manip_update = 0
+
+        ApplyManipulation()
+
+        if not manip_conn then
+            manip_conn = services.RunService.RenderStepped:Connect(LPH_NO_VIRTUALIZE(function()
+                if not manipulation or not manip_cf then
+                    return
+                end
+
+                local now = os.clock()
+                if now - last_manip_update < manip_update_interval then
+                    return
+                end
+                last_manip_update = now
+
+                ApplyManipulation()
+
+                if states.legit_state.silent_aim.visualize then
+                    if manip_visualizer then
+                        manip_visualizer.CFrame = manip_cf
+                    else
+                        CreateManipVisualizer()
+                    end
+                elseif manip_visualizer then
+                    DestroyManipVisualizer()
+                end
+            end))
+        end
+
+        EnsureManipVisualizer()
+    end)
+
+    local function StopManipulation()
+        manipulation = false
+        manip_cf = nil
+        last_manip_update = 0
+
+        if manip_conn then
+            manip_conn:Disconnect()
+            manip_conn = nil
+        end
+
+        DestroyManipVisualizer()
+        ServerCFSync()
+    end
+
+    services.UserInputService.InputEnded:Connect(function(input)
+        if manipulation and input.UserInputType == Enum.UserInputType.MouseButton1 then
+            StopManipulation()
+        end
+    end)
+
+    states.legit_state.triggerbot.triggerbot_shot_started.Event:Connect(function()
+        states.legit_state.triggerbot.triggerbot_active = true
+    end)
+
+    states.legit_state.triggerbot.triggerbot_shot_finished.Event:Connect(function()
+        states.legit_state.triggerbot.triggerbot_active = false
+        StopManipulation()
+        modules.MechanicsController:EquippedItemInput("FinishShooting")
+    end)
+
+    local shot_offset_cf = modules.Utility:EncodeCFrame(CFrame.new(0.43, 0.25, 0.42))
+    local shot_key_0 = utf8.char(0)
+    local shot_key_1 = utf8.char(1)
+    local shot_key_2 = utf8.char(2)
+    local shot_key_3 = utf8.char(3)
+
+    local BuildShotPayload = LPH_NO_VIRTUALIZE(function(origin, target, part)
+        local aim_cf = modules.Utility:EncodeCFrame(CFrame.new(origin, target))
+        return {
+            [shot_key_0] = aim_cf,
+            [shot_key_1] = aim_cf,
+            [shot_key_2] = part,
+            [shot_key_3] = shot_offset_cf,
+        }
+    end)
+
+    local old_gun = modules.Gun.StartShooting
+    modules.Gun.StartShooting = LPH_NO_VIRTUALIZE(function(self, ...)
+        local legit_state = states.legit_state.silent_aim
+        local rage_state = states.rage_state.rage_bot
+        local pluggwalk_state = states.rage_state.pluggwalk
+        local part = states.target_part
+
+        if not self.ClientFighter.IsLocalPlayer or not part then
+            return old_gun(self, ...)
+        end
+
+        local results = {old_gun(self, ...)}
+
+        if results[1] ~= true or results[2] ~= "StartShooting" then
+            return unpack(results)
+        end
+
+        if not legit_state.enabled and not rage_state.enabled then
+            return unpack(results)
+        end
+
+        if pluggwalk_state.enabled and not rage_state.void_spam then
+            flip_pluggwalk:Fire()
+        end
+
+        local root = LocalChar and LocalChar.PrimaryPart
+        if not root then
+            return unpack(results)
+        end
+
+        if rage_state.enabled then
+            results[3] = BuildShotPayload(states.server_cf.Position, part.Position, part)
+            return unpack(results)
+        end
+
+        if math.random(1, 100) > legit_state.hit_chance then
+            return unpack(results)
+        end
+
+        local origin = root.Position
+        local target = part.Position
+
+        if legit_state.manipulation and not pluggwalk_state.enabled then
+            local offset = GetCachedValidPosition(part) or Vector3.new(0, 5, 5)
+            local fake_cf = part.CFrame * CFrame.new(offset)
+            StartManipulation:Fire(fake_cf)
+            origin = fake_cf.Position
+        end
+
+        results[3] = BuildShotPayload(origin, target, part)
+        return unpack(results)
+    end)
+
+    local old_melee = modules.Melee.StartShooting
+    modules.Melee.StartShooting = LPH_JIT_MAX(function(self, ...)
+        local rage_state = states.rage_state.rage_bot
+        local part = states.target_part
+
+        if not self.ClientFighter.IsLocalPlayer or not part then
+            return old_melee(self, ...)
+        end
+
+        local results = {old_melee(self, ...)}
+
+        if results[1] ~= true or results[2] ~= "StartShooting" then
+            return unpack(results)
+        end
+
+        if not rage_state.enabled then
+            return unpack(results)
+        end
+
+        local root = LocalChar and LocalChar.PrimaryPart
+        if not root then
+            return unpack(results)
+        end
+
+        if rage_state.enabled then
+            results[3] = BuildShotPayload(states.server_cf.Position, part.Position, part)
+            return unpack(results)
+        end
+
+        return unpack(results)
+    end)
+
+    local old_knife = modules.Knife.StartAiming
+    modules.Knife.StartAiming = LPH_JIT_MAX(function(self, ...)
+        local rage_state = states.rage_state.rage_bot
+        local part = states.target_part
+
+        if not self.ClientFighter.IsLocalPlayer or not part then
+            return old_knife(self, ...)
+        end
+
+        local results = {old_knife(self, ...)}
+
+        if results[1] ~= true or results[2] ~= "StartAiming" then
+            return unpack(results)
+        end
+
+        if not rage_state.enabled then
+            return unpack(results)
+        end
+
+        local root = LocalChar and LocalChar.PrimaryPart
+        if not root then
+            return unpack(results)
+        end
+
+        if rage_state.enabled then
+            results[3] = BuildShotPayload(states.server_cf.Position, part.Position, part)
+            return unpack(results)
+        end
+
+        return unpack(results)
+    end)
+end)
+
+--[[
+    Rage Bot
+]]
+
+states.rage_state.rage_bot.sync_void_state.Parent = nil
+
+pcall(function()
+    local void_phase = false
+    local last_switch = 0
+    local rage_active = false
+    local last_action_time = 0
+    local entity = modules.ClientEntity
+    local orig_rplfromserv = entity.ReplicateFromServer
+    local orig_hurteffect = entity._HurtEffect
+    local prev = {}
+
+    local rage_hud_frame = Instance.new("Frame")
+    rage_hud_frame.Name = ""
+    rage_hud_frame.Parent = states.screen_gui
+    rage_hud_frame.AnchorPoint = Vector2.new(0.5, 0)
+    rage_hud_frame.BackgroundTransparency = 1
+    rage_hud_frame.ZIndex = 5
+    rage_hud_frame.Size = UDim2.fromOffset(250, 120)
+    rage_hud_frame.Visible = false
+
+    local hud_layout = Instance.new("UIListLayout")
+    hud_layout.Parent = rage_hud_frame
+    hud_layout.SortOrder = Enum.SortOrder.LayoutOrder
+    hud_layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    hud_layout.VerticalAlignment = Enum.VerticalAlignment.Top
+    hud_layout.Padding = UDim.new(0, 2)
+
+    local function CreateHUDText(text, order)
+        local label = Instance.new("TextLabel")
+        label.Name = ""
+        label.Parent = rage_hud_frame
+        label.BackgroundTransparency = 1
+        label.Size = UDim2.new(1, 0, 0, 14)
+        label.Font = Enum.Font.Arial
+        label.TextSize = 14
+        label.TextColor3 = Color3.fromRGB(255, 255, 255)
+
+        label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+        label.TextStrokeTransparency = 0
+
+        label.Text = text
+        label.TextXAlignment = Enum.TextXAlignment.Center
+        label.TextYAlignment = Enum.TextYAlignment.Center
+
+        label.LayoutOrder = order
+        label.ZIndex = 6
+
+        return label
+    end
+
+    local function ResetVoidState()
+        void_phase = false
+        last_switch = 0
+    end
+
+    local function GetShootCooldown()
+        local fighter = modules.FighterController:GetFighter(LocalPlayer)
+        local equipped_item = fighter and fighter.EquippedItem
+        local info = equipped_item and equipped_item.Info
+
+        if info and info.ShootCooldown then
+            return math.max(0.02, info.ShootCooldown)
+        end
+
+        return 0.05
+    end
+
+    local shoot_ready_at = 0
+    local shoot_pending = false
+
+    states.rage_state.rage_bot.sync_void_state.Event:Connect(function()
+        local state = states.rage_state.rage_bot
+        if not state.enabled then
+            ResetVoidState()
+            ServerCFSync()
+        else
+            ResetVoidState()
+            if state.void_spam then
+                last_switch = tick()
+            end
+        end
+    end)
+
+    local EditServerCF = LPH_JIT_MAX(function(force_hide)
+        local state = states.rage_state.rage_bot
+        if not state.enabled or states.rage_state.pluggwalk.enabled then
+            return
+        end
+
+        local root = LocalChar and LocalChar.PrimaryPart
+        if not root or not root.Parent then
+            return
+        end
+
+        local target = states.target_part
+        if not target then
+            return
+        end
+
+        local target_cf = target.CFrame * CFrame.new(0, 0, 2)
+
+        if not state.void_spam then
+            states.server_cf = target_cf
+            return
+        end
+
+        if force_hide then
+            void_phase = true
+        else
+            local now = tick()
+            local duration = void_phase and state.hide or state.attack
+            if now - last_switch >= duration then
+                void_phase = not void_phase
+                last_switch = now
+            end
+        end
+
+        if void_phase then
+            local pos = target_cf.Position
+            local far_pos = Vector3.new(math.random(-10000, 10000), -999999999, math.random(-10000, 10000))
+            states.server_cf = CFrame.new(far_pos) * (target_cf - pos)
+        else
+            states.server_cf = target_cf
+        end
+    end)
+
+    local function HasAmmo(item)
+        if not item then
+            return false
+        end
+        return (item:Get("Ammo") or 0) > 0 or (item:Get("AmmoReserve") or 0) > 0
+    end
+
+    local EquipBestWeapon = LPH_JIT_MAX(function()
+        local state = states.rage_state.rage_bot
+        local fighter = modules.FighterController:GetFighter(LocalPlayer)
+        if not fighter then
+            return
+        end
+
+        local desired_slot
+
+        if state.attack_mode == "Knife" or state.attack_mode == "Melee" then
+            desired_slot = 3
+        else
+            local primary = fighter.Items and fighter.Items[1]
+            local secondary = fighter.Items and fighter.Items[2]
+            if not primary and not secondary then
+                return
+            end
+
+            if state.preferred == "Secondary" then
+                if HasAmmo(secondary) then
+                    desired_slot = 2
+                elseif HasAmmo(primary) then
+                    desired_slot = 1
+                end
+            else
+                if HasAmmo(primary) then
+                    desired_slot = 1
+                elseif HasAmmo(secondary) then
+                    desired_slot = 2
+                end
+            end
+        end
+
+        if not desired_slot then
+            return
+        end
+
+        if not fighter.Items[desired_slot].IsEquipped then
+            fighter:EquipItem(desired_slot)
+        end
+    end)
+
+    local function StartRage()
+        rage_active = true
+    end
+
+    local function FinishRage()
+        rage_active = false
+        last_action_time = 0
+        shoot_pending = false
+        shoot_ready_at = 0
+        modules.MechanicsController:EquippedItemInput("FinishShooting")
+        ResetVoidState()
+        ServerCFSync()
+    end
+
+    local rage_status = CreateHUDText("rage bot: idle", 1)
+    local rage_target = CreateHUDText("target: none", 2)
+
+    local UpdateRageHUD = LPH_NO_VIRTUALIZE(function()
+        local state = states.rage_state.rage_bot
+        local center_screen = workspace.CurrentCamera.ViewportSize / 2
+        rage_hud_frame.Visible = state.enabled and state.rage_hud
+        rage_hud_frame.Position = UDim2.fromOffset(center_screen.X, center_screen.Y + 25)
+
+        if states.is_reloading then
+            rage_status.Text = "rage bot: reloading"
+        elseif void_phase then
+            rage_status.Text = "rage bot: void"
+        elseif shoot_pending or (state.attack_mode == "Knife" and modules.MechanicsController:IsAiming()) then
+            rage_status.Text = "rage bot: shoot"
+        else
+            rage_status.Text = "rage bot: idle"
+        end
+
+        local target = states.target
+        if target == nil then
+            rage_target.Text = "target: none"
+        else
+            rage_target.Text = "target: " .. target.Name
+        end
+    end)
+
+    services.RunService.RenderStepped:Connect(LPH_NO_VIRTUALIZE(function()
+        UpdateRageHUD()
+        setthreadidentity(2)
+        local state = states.rage_state.rage_bot
+        if not state.enabled then
+            if rage_active then
+                FinishRage()
+            end
+            setthreadidentity(8)
+            return
+        end
+
+        if states.rage_state.pluggwalk.enabled then
+            if rage_active then
+                FinishRage()
+            end
+            setthreadidentity(8)
+            return
+        end
+
+        local root = LocalChar and LocalChar.PrimaryPart
+        if not root then
+            if rage_active then
+                FinishRage()
+            end
+            setthreadidentity(8)
+            return
+        end
+
+        local can_attack = states.target_part and not states.is_reloading
+        if not can_attack then
+            shoot_pending = false
+            shoot_ready_at = 0
+            modules.MechanicsController:EquippedItemInput("FinishShooting")
+            if state.void_spam then
+                ServerCFDesync()
+                EditServerCF(true)
+            else
+                ServerCFSync()
+            end
+
+            setthreadidentity(8)
+            return
+        else
+            ServerCFDesync()
+            EquipBestWeapon()
+            EditServerCF()
+        end
+
+        if not rage_active then
+            StartRage()
+        end
+
+        local now = os.clock()
+        if not void_phase then
+            if not shoot_pending then
+                if now - last_action_time >= GetShootCooldown() then
+                    local ping_delay = LocalPlayer:GetNetworkPing()
+                    shoot_ready_at = now + math.max(0.03, ping_delay)
+                    shoot_pending = true
+                end
+            else
+                if now >= shoot_ready_at then
+                    last_action_time = now
+                    shoot_pending = false
+
+                    for _ = 1, state.shoot_attempts do
+                        local action = (state.attack_mode == "Knife") and "StartAiming" or "StartShooting"
+                        modules.MechanicsController:EquippedItemInput(action)
+                    end
+                end
+            end
+        end
+
+        setthreadidentity(8)
+    end))
+
+    local notify_bindable = Instance.new("BindableEvent")
+    notify_bindable.Parent = nil
+
+    notify_bindable.Event:Connect(function(name, dmg)
+        ui_objects.Window:Notify({
+            Title = "Hit Notification",
+            Content = ("Hit %s for %.1f"):format(name, dmg),
+            Duration = 5
+        })
+    end)
+
+    local FireHitNotification = LPH_JIT_MAX(function(obj)
+        local hum = obj.Model:FindFirstChildOfClass("Humanoid")
+        if not hum then
+            return
+        end
+
+        local previous = prev[obj]
+
+        if previous == nil then
+            prev[obj] = hum.Health
+            return
+        end
+
+        task.defer(function()
+            if not hum.Parent then
+                return
+            end
+
+            local new_health = hum.Health
+            local damage = previous - new_health
+
+            prev[obj] = new_health
+
+            if damage <= 0 then
+                return
+            end
+
+            if not (states.rage_state.rage_bot.enabled and states.rage_state.rage_bot.hit_notifications and states.target and states.target.Name == obj.Model.Name) then
+                return
+            end
+
+            notify_bindable:Fire(obj.Model.Name, damage)
+        end)
+    end)
+
+    entity._HurtEffect = function(self, ...)
+        FireHitNotification(self)
+        return orig_hurteffect(self, ...)
+    end
+
+    entity.ReplicateFromServer = function(self, enum, ...)
+        if enum == "Died" then
+            prev[self] = nil
+        end
+        return orig_rplfromserv(self, enum, ...)
+    end
+end)
+
+local function SetRageBotEnabled(state)
+    if state == states.rage_state.rage_bot.enabled then
+        return
+    end
+
+    states.rage_state.rage_bot.enabled = state
+    states.rage_state.rage_bot.sync_void_state:Fire()
+
+    ui_objects.RageBotEnabled:Set(state)
+    ui_objects.RageBotKeybind:SetPressed(state)
+end
+
+local function SetVoidSpamEnabled(state)
+    if state == states.rage_state.rage_bot.void_spam then
+        return
+    end
+
+    states.rage_state.rage_bot.void_spam = state
+    states.rage_state.rage_bot.sync_void_state:Fire()
+end
+
+
+
+-- ===== ORIGINAL SOURCE LINES 9791-9914 =====
+ui_objects.RageBotSection = ui_objects.RageTab:CreateSection("Rage Bot", kConstants.kLucideCrosshair)
+
+ui_objects.RageBotEnabled = ui_objects.RageBotSection:CreateToggle({
+    Name = "Rage Bot Enabled",
+    Flag = "rage_bot_enabled",
+    CurrentValue = states.rage_state.rage_bot.enabled,
+    Callback = function(v)
+        if states.rage_state.rage_bot.enabled ~= v then
+            SetRageBotEnabled(v)
+        end
+    end
+})
+
+ui_objects.RageBotKeybind = ui_objects.RageBotSection:CreateKeybind({
+    Name = "Rage Bot Keybind",
+    Flag = "rage_bot_keybind",
+    Callback = function(v)
+        if states.rage_state.rage_bot.enabled ~= v then
+            SetRageBotEnabled(v)
+        end
+
+        if v then
+            ui_objects.Window:Notify({
+                Title = "Rage Bot Enabled",
+                Content = "Rage is enabled",
+                Duration = 5
+            })
+        else
+            ui_objects.Window:Notify({
+                Title = "Rage Bot Disabled",
+                Content = "Rage is disabled",
+                Duration = 5
+            })
+        end
+    end
+})
+
+ui_objects.RageBotSection:CreateToggle({
+    Name = "Void Spam",
+    Flag = "void_spam",
+    CurrentValue = states.rage_state.rage_bot.void_spam,
+    Callback = function(v)
+        SetVoidSpamEnabled(v)
+    end
+})
+
+ui_objects.RageBotSection:CreateSlider({
+    Name = "Hide",
+    Flag = "rage_bot_hide",
+    Range = {0.01, 1},
+    Increment = 0.01,
+    CurrentValue = states.rage_state.rage_bot.hide,
+    Callback = function(v)
+        states.rage_state.rage_bot.hide = v
+    end
+})
+
+ui_objects.RageBotSection:CreateSlider({
+    Name = "Attack",
+    Flag = "rage_bot_attack",
+    Range = {0.01, 1},
+    Increment = 0.01,
+    CurrentValue = states.rage_state.rage_bot.attack,
+    Callback = function(v)
+        states.rage_state.rage_bot.attack = v
+    end
+})
+
+ui_objects.RageBotSection:CreateSlider({
+    Name = "Shoot Attempts",
+    Flag = "rage_bot_shoot_attempts",
+    Range = {1, 2},
+    Increment = 1,
+    CurrentValue = states.rage_state.rage_bot.shoot_attempts,
+    Callback = function(v)
+        states.rage_state.rage_bot.shoot_attempts = v
+    end
+})
+
+ui_objects.RageBotSection:CreateDropdown({
+    Name = "Attack mode",
+    Flag = "rage_bot_attack_mode",
+    Options = {
+        "Gun",
+        "Knife",
+        "Melee"
+    },
+    CurrentOption = states.rage_state.rage_bot.attack_mode,
+    MultipleOptions = false,
+    AllowNone = false,
+    Callback = function(v)
+        states.rage_state.rage_bot.attack_mode = v
+    end
+})
+
+ui_objects.RageBotSection:CreateDropdown({
+    Name = "Preferred",
+    Flag = "rage_bot_preferred",
+    Options = {
+        "Primary",
+        "Secondary",
+    },
+    CurrentOption = states.rage_state.rage_bot.preferred,
+    MultipleOptions = false,
+    AllowNone = false,
+    Callback = function(v)
+        states.rage_state.rage_bot.preferred = v
+    end
+})
+
+ui_objects.RageBotSection:CreateChecklist({
+    Name = "Options",
+    Flag = "rage_bot_options",
+    Options = {
+        {
+            Name = "Hit Notifications",
+            Default = states.rage_state.rage_bot.hit_notifications
+        },
+        {
+            Name = "Rage HUD",
+            Default = states.rage_state.rage_bot.rage_hud
+        },
+    },
+    Callback = function(o)
+
+
+
+-- ===== APPENDED MOBILE LINORIA-STYLE UI (350x300) =====
+do
+	local Players = game:GetService("Players")
+	local CoreGui = game:GetService("CoreGui")
+	local UserInputService = game:GetService("UserInputService")
+	local LocalPlayer = Players.LocalPlayer
+
+	local parent = (gethui and gethui()) or CoreGui
+	local old = parent:FindFirstChild("ElmaRageUI")
+	if old then old:Destroy() end
+
+	local ACCENT = Color3.fromRGB(185, 55, 65)
+	local BG_MAIN = Color3.fromRGB(24, 24, 27)
+	local BG_SIDE = Color3.fromRGB(18, 18, 21)
+	local BG_CARD = Color3.fromRGB(32, 32, 36)
+	local BORDER = Color3.fromRGB(8, 8, 10)
+	local TEXT_MAIN = Color3.fromRGB(230, 230, 235)
+	local TEXT_MUTED = Color3.fromRGB(155, 155, 165)
+
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "ElmaRageUI"
+	sg.ResetOnSpawn = false
+	sg.IgnoreGuiInset = true
+	sg.DisplayOrder = 999999
+	sg.Parent = parent
+
+	-- Mobile floating toggle
+	local toggleBtn = Instance.new("TextButton")
+	toggleBtn.Name = "MobileToggle"
+	toggleBtn.Size = UDim2.fromOffset(78, 30)
+	toggleBtn.Position = UDim2.fromOffset(14, 14)
+	toggleBtn.BackgroundColor3 = BG_MAIN
+	toggleBtn.BorderColor3 = BORDER
+	toggleBtn.BorderSizePixel = 2
+	toggleBtn.TextColor3 = TEXT_MAIN
+	toggleBtn.Font = Enum.Font.Code
+	toggleBtn.TextSize = 11
+	toggleBtn.Text = "ELMA UI"
+	toggleBtn.Active = true
+	toggleBtn.Parent = sg
+
+	local main = Instance.new("Frame")
+	main.Name = "MainWindow"
+	main.Size = UDim2.fromOffset(350, 300)
+	main.Position = UDim2.fromOffset(100, 40)
+	main.BackgroundColor3 = BG_MAIN
+	main.BorderColor3 = BORDER
+	main.BorderSizePixel = 2
+	main.Active = true
+	main.Parent = sg
+
+	local topBar = Instance.new("Frame")
+	topBar.Size = UDim2.new(1, 0, 0, 24)
+	topBar.BackgroundColor3 = BG_SIDE
+	topBar.BorderColor3 = BORDER
+	topBar.BorderSizePixel = 1
+	topBar.Parent = main
+
+	local accentLine = Instance.new("Frame")
+	accentLine.Size = UDim2.new(1, 0, 0, 2)
+	accentLine.Position = UDim2.new(0, 0, 1, -2)
+	accentLine.BackgroundColor3 = ACCENT
+	accentLine.BorderSizePixel = 0
+	accentLine.Parent = topBar
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -10, 1, -2)
+	title.Position = UDim2.fromOffset(8, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "ELMA HUB // RAGE"
+	title.TextColor3 = TEXT_MAIN
+	title.Font = Enum.Font.Code
+	title.TextSize = 11
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = topBar
+
+	-- Dragging (touch + mouse)
+	local function makeDraggable(handle, target)
+		local dragging, dragStart, startPos
+		handle.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = target.Position
+			end
+		end)
+		handle.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end)
+		UserInputService.InputChanged:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				local delta = input.Position - dragStart
+				target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			end
+		end)
+	end
+	makeDraggable(topBar, main)
+	makeDraggable(toggleBtn, toggleBtn)
+
+	toggleBtn.MouseButton1Click:Connect(function()
+		main.Visible = not main.Visible
+	end)
+
+	-- Vertical left tabs
+	local side = Instance.new("Frame")
+	side.Size = UDim2.new(0, 88, 1, -24)
+	side.Position = UDim2.fromOffset(0, 24)
+	side.BackgroundColor3 = BG_SIDE
+	side.BorderColor3 = BORDER
+	side.BorderSizePixel = 1
+	side.Parent = main
+
+	local content = Instance.new("ScrollingFrame")
+	content.Size = UDim2.new(1, -92, 1, -28)
+	content.Position = UDim2.fromOffset(90, 26)
+	content.BackgroundColor3 = BG_MAIN
+	content.BorderColor3 = BORDER
+	content.BorderSizePixel = 1
+	content.ScrollBarThickness = 3
+	content.CanvasSize = UDim2.new(0, 0, 0, 0)
+	content.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	content.Parent = main
+
+	local list = Instance.new("UIListLayout")
+	list.Padding = UDim.new(0, 6)
+	list.Parent = content
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop = UDim.new(0, 6)
+	pad.PaddingLeft = UDim.new(0, 6)
+	pad.PaddingRight = UDim.new(0, 6)
+	pad.PaddingBottom = UDim.new(0, 6)
+	pad.Parent = content
+
+	local tabPages = {}
+	local tabButtons = {}
+
+	local function createPage(name, yIdx)
+		local page = Instance.new("Frame")
+		page.Name = name
+		page.Size = UDim2.new(1, 0, 0, 0)
+		page.AutomaticSize = Enum.AutomaticSize.Y
+		page.BackgroundTransparency = 1
+		page.Visible = false
+		page.Parent = content
+
+		local pLayout = Instance.new("UIListLayout")
+		pLayout.Padding = UDim.new(0, 6)
+		pLayout.Parent = page
+
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, 0, 0, 30)
+		btn.Position = UDim2.fromOffset(0, yIdx * 32)
+		btn.BackgroundColor3 = BG_SIDE
+		btn.BorderColor3 = BORDER
+		btn.BorderSizePixel = 1
+		btn.TextColor3 = TEXT_MUTED
+		btn.Font = Enum.Font.Code
+		btn.TextSize = 11
+		btn.Text = name
+		btn.Parent = side
+
+		tabPages[name] = page
+		tabButtons[name] = btn
+
+		btn.MouseButton1Click:Connect(function()
+			for k, p in pairs(tabPages) do
+				p.Visible = (k == name)
+				tabButtons[k].BackgroundColor3 = (k == name) and BG_CARD or BG_SIDE
+				tabButtons[k].TextColor3 = (k == name) and TEXT_MAIN or TEXT_MUTED
+			end
+		end)
+		return page
+	end
+
+	local ragePage = createPage("Rage", 0)
+	local optsPage = createPage("Options", 1)
+
+	local function addToggle(page, label, getter, setter)
+		local row = Instance.new("TextButton")
+		row.Size = UDim2.new(1, 0, 0, 28)
+		row.BackgroundColor3 = BG_CARD
+		row.BorderColor3 = BORDER
+		row.BorderSizePixel = 1
+		row.TextColor3 = TEXT_MAIN
+		row.Font = Enum.Font.Code
+		row.TextSize = 11
+		row.TextXAlignment = Enum.TextXAlignment.Left
+		row.Parent = page
+
+		local function sync()
+			local on = getter()
+			row.Text = string.format("  %s : %s", label, on and "ON" or "OFF")
+			row.BackgroundColor3 = on and Color3.fromRGB(68, 28, 34) or BG_CARD
+		end
+		sync()
+		row.MouseButton1Click:Connect(function()
+			setter(not getter())
+			sync()
+		end)
+		return sync
+	end
+
+	local function addSlider(page, label, minV, maxV, step, getter, setter)
+		local card = Instance.new("Frame")
+		card.Size = UDim2.new(1, 0, 0, 42)
+		card.BackgroundColor3 = BG_CARD
+		card.BorderColor3 = BORDER
+		card.BorderSizePixel = 1
+		card.Parent = page
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -10, 0, 18)
+		lbl.Position = UDim2.fromOffset(5, 2)
+		lbl.BackgroundTransparency = 1
+		lbl.TextColor3 = TEXT_MAIN
+		lbl.Font = Enum.Font.Code
+		lbl.TextSize = 10
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Parent = card
+
+		local bar = Instance.new("TextButton")
+		bar.Size = UDim2.new(1, -12, 0, 12)
+		bar.Position = UDim2.fromOffset(6, 24)
+		bar.BackgroundColor3 = BG_SIDE
+		bar.BorderColor3 = BORDER
+		bar.BorderSizePixel = 1
+		bar.Text = ""
+		bar.Parent = card
+
+		local fill = Instance.new("Frame")
+		fill.Size = UDim2.new(0, 0, 1, 0)
+		fill.BackgroundColor3 = ACCENT
+		fill.BorderSizePixel = 0
+		fill.Parent = bar
+
+		local function refresh()
+			local v = getter()
+			local alpha = math.clamp((v - minV) / (maxV - minV), 0, 1)
+			fill.Size = UDim2.new(alpha, 0, 1, 0)
+			lbl.Text = string.format("%s: %.2f", label, v)
+		end
+		refresh()
+
+		local dragging = false
+		local function updateFromX(x)
+			local alpha = math.clamp((x - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X), 0, 1)
+			local raw = minV + alpha * (maxV - minV)
+			local snapped = math.clamp(math.floor(raw / step + 0.5) * step, minV, maxV)
+			setter(snapped)
+			refresh()
+		end
+
+		bar.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				updateFromX(input.Position.X)
+			end
+		end)
+		bar.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end)
+		UserInputService.InputChanged:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				updateFromX(input.Position.X)
+			end
+		end)
+	end
+
+	local function addCycle(page, label, options, getter, setter)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, 0, 0, 28)
+		btn.BackgroundColor3 = BG_CARD
+		btn.BorderColor3 = BORDER
+		btn.BorderSizePixel = 1
+		btn.TextColor3 = TEXT_MAIN
+		btn.Font = Enum.Font.Code
+		btn.TextSize = 11
+		btn.TextXAlignment = Enum.TextXAlignment.Left
+		btn.Parent = page
+
+		local function refresh()
+			btn.Text = string.format("  %s: %s", label, tostring(getter()))
+		end
+		refresh()
+		btn.MouseButton1Click:Connect(function()
+			local cur = getter()
+			local idx = 1
+			for i, v in ipairs(options) do
+				if v == cur then idx = i break end
+			end
+			setter(options[(idx % #options) + 1])
+			refresh()
+		end)
+	end
+
+	if type(states) == "table" and states.rage_state and states.rage_state.rage_bot then
+		local r = states.rage_state.rage_bot
+
+		addToggle(ragePage, "Rage Bot",
+			function() return r.enabled end,
+			function(v)
+				if type(SetRageBotEnabled) == "function" then SetRageBotEnabled(v) else r.enabled = v end
+			end)
+
+		addToggle(ragePage, "Void Spam",
+			function() return r.void_spam end,
+			function(v)
+				if type(SetVoidSpamEnabled) == "function" then SetVoidSpamEnabled(v) else r.void_spam = v end
+			end)
+
+		addSlider(ragePage, "Hide", 0.01, 1, 0.01,
+			function() return r.hide end,
+			function(v) r.hide = v end)
+
+		addSlider(ragePage, "Attack", 0.01, 1, 0.01,
+			function() return r.attack end,
+			function(v) r.attack = v end)
+
+		addSlider(ragePage, "Attempts", 1, 2, 1,
+			function() return r.shoot_attempts end,
+			function(v) r.shoot_attempts = v end)
+
+		addCycle(optsPage, "Attack Mode", { "Gun", "Knife", "Melee" },
+			function() return r.attack_mode end,
+			function(v) r.attack_mode = v end)
+
+		addCycle(optsPage, "Preferred", { "Primary", "Secondary" },
+			function() return r.preferred end,
+			function(v) r.preferred = v end)
+
+		addToggle(optsPage, "Hit Notify",
+			function() return r.hit_notifications end,
+			function(v) r.hit_notifications = v end)
+
+		addToggle(optsPage, "Rage HUD",
+			function() return r.rage_hud end,
+			function(v) r.rage_hud = v end)
+	end
+
+	tabPages["Rage"].Visible = true
+	tabButtons["Rage"].BackgroundColor3 = BG_CARD
+	tabButtons["Rage"].TextColor3 = TEXT_MAIN
+end
